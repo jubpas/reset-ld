@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 
@@ -48,28 +50,56 @@ def parse_list2(output: str) -> list[Instance]:
     return instances
 
 
-def _default_runner(argv: list[str]) -> CommandResult:
-    proc = subprocess.run(
+# Per-call time limits (seconds). ldconsole forwards adb/getprop to the emulator,
+# and `adb shell` can block forever while Android is still booting; without a
+# limit one stuck call freezes the whole reset. Quick queries get a short limit
+# so polling loops (boot wait) keep their own deadline meaningful.
+QUERY_TIMEOUT = 10.0
+DEFAULT_TIMEOUT = 60.0
+
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _kill_tree(pid: int) -> None:
+    """Kill a process and its children (ldconsole spawns adb.exe)."""
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                       capture_output=True, creationflags=_NO_WINDOW)
+
+
+def _default_runner(argv: list[str], timeout: float = DEFAULT_TIMEOUT) -> CommandResult:
+    proc = subprocess.Popen(
         argv,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         errors="replace",
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        creationflags=_NO_WINDOW,
     )
-    return CommandResult(proc.returncode, proc.stdout, proc.stderr)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc.pid)
+        proc.kill()
+        proc.communicate()
+        return CommandResult(-1, "", f"timed out after {timeout:.0f}s: {' '.join(argv[1:])}")
+    return CommandResult(proc.returncode, stdout, stderr)
 
 
 class LDConsole:
     def __init__(self, exe_path: str,
                  runner: Callable[[list[str]], CommandResult] | None = None):
         self.exe_path = exe_path
-        self._runner = runner or _default_runner
+        self._runner = runner
 
-    def _run(self, *args: str) -> CommandResult:
-        return self._runner([self.exe_path, *args])
+    def _run(self, *args: str, timeout: float = DEFAULT_TIMEOUT) -> CommandResult:
+        argv = [self.exe_path, *args]
+        if self._runner is None:
+            return _default_runner(argv, timeout)
+        return self._runner(argv)
 
     def list_instances(self) -> list[Instance]:
-        result = self._run("list2")
+        result = self._run("list2", timeout=QUERY_TIMEOUT)
         if not result.ok:
             raise RuntimeError(f"list2 failed: {result.stderr or result.stdout}")
         return parse_list2(result.stdout)
@@ -86,5 +116,20 @@ class LDConsole:
     def adb(self, index: int, command: str) -> CommandResult:
         return self._run("adb", "--index", str(index), "--command", command)
 
+    def restart_adb(self) -> None:
+        """Restart LDPlayer's adb server.
+
+        After an instance restarts, a long-lived adb server can keep a dead
+        connection to the emulator, so every `adb shell` hangs even though the
+        device is listed. Restarting the server clears it.
+        """
+        adb = str(Path(self.exe_path).with_name("adb.exe"))
+        for cmd in ("kill-server", "start-server"):
+            if self._runner is None:
+                _default_runner([adb, cmd], QUERY_TIMEOUT)
+            else:
+                self._runner([adb, cmd])
+
     def getprop(self, index: int, key: str) -> CommandResult:
-        return self._run("getprop", "--index", str(index), "--key", key)
+        return self._run("getprop", "--index", str(index), "--key", key,
+                         timeout=QUERY_TIMEOUT)

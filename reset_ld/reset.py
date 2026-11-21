@@ -62,10 +62,18 @@ def build_modify_args(plan: "ResetPlan", rng=None) -> list[str]:
 
 def _wait_for_boot(ld, plan, log, sleep, monotonic) -> bool:
     deadline = monotonic() + plan.boot_timeout
+    adb_restarted = False
     while monotonic() < deadline:
         result = ld.getprop(plan.index, "sys.boot_completed")
         if result.ok and result.stdout.strip() == "1":
             return True
+        # A hung getprop (timeout) usually means a stale adb server lost its
+        # link to the restarted emulator; restarting adb once recovers it.
+        if "timed out" in result.stderr and not adb_restarted:
+            log("adb not responding — restarting adb server ...")
+            ld.restart_adb()
+            adb_restarted = True
+            continue
         sleep(plan.poll_interval)
     return False
 
