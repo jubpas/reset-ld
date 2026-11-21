@@ -72,7 +72,7 @@ def test_run_reset_runs_pm_clear_when_enabled():
     assert adb_calls and "pm clear com.playpark.tsoc" in adb_calls[-1][2]
 
 
-def test_run_reset_boot_timeout_is_nonfatal_warning():
+def test_run_reset_boot_timeout_fails():
     ld = FakeLD(boot_after=999)  # never boots
     clock = iter([0, 5, 15])  # exceeds boot_timeout=10
     result = run_reset(ld, _plan(pm_clear=False), lambda m: None,
@@ -90,3 +90,49 @@ def test_run_reset_modify_failure_stops():
     result = run_reset(ld, _plan(), lambda m: None, sleep=lambda s: None)
     assert result.success is False
     assert "launch" not in [c[0] for c in ld.calls]
+    assert ld.calls[0][0] == "quit"
+    assert "modify" in result.message.lower()
+
+
+def test_run_reset_launch_failure_stops():
+    class FailLaunchLD(FakeLD):
+        def launch(self, index):
+            self.calls.append(("launch", index)); return CommandResult(1, "", "boom")
+
+    ld = FailLaunchLD()
+    result = run_reset(ld, _plan(), lambda m: None, sleep=lambda s: None)
+    assert result.success is False
+    assert "getprop" not in [c[0] for c in ld.calls]
+
+
+def test_run_reset_pm_clear_empty_package_fails():
+    ld = FakeLD()
+    result = run_reset(ld, _plan(pm_clear=True, package=""), lambda m: None,
+                      sleep=lambda s: None)
+    assert result.success is False
+    assert "package" in result.message.lower()
+    assert "adb" not in [c[0] for c in ld.calls]
+
+
+def test_run_reset_pm_clear_failure_is_nonfatal():
+    class FailAdbLD(FakeLD):
+        def adb(self, index, command):
+            self.calls.append(("adb", index, command)); return CommandResult(0, "Failure", "")
+
+    ld = FailAdbLD()
+    result = run_reset(ld, _plan(pm_clear=True, package="com.x"), lambda m: None,
+                      sleep=lambda s: None)
+    assert result.success is True
+    assert "pm clear" in result.message.lower()
+
+
+def test_run_reset_multi_poll_success():
+    ld = FakeLD(boot_after=2)
+    sleeps = []
+    result = run_reset(ld, _plan(pm_clear=True, package="com.x"), lambda m: None,
+                      sleep=lambda s: sleeps.append(s))
+    assert result.success is True
+    assert len(sleeps) >= 1
+    kinds = [c[0] for c in ld.calls]
+    assert kinds.count("getprop") == 2
+    assert kinds.index("adb") > max(i for i, k in enumerate(kinds) if k == "getprop")
