@@ -22,7 +22,7 @@ exe = EXE(
     name="reset-ld",
     debug=False,
     strip=False,
-    upx=True,
+    upx=False,
     console=False,   # --windowed
     disable_windowed_traceback=False,
 )
