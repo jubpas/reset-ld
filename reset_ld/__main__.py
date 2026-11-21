@@ -4,7 +4,9 @@ import sys
 
 from PySide6.QtWidgets import QApplication
 
-from .ui.main_window import MainWindow
+# Absolute import: PyInstaller runs this file as a top-level script (no parent
+# package), so a relative import would crash the frozen exe on startup.
+from reset_ld.ui.main_window import MainWindow
 
 
 def main() -> None:
