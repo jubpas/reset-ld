@@ -236,3 +236,45 @@ def run_root_wipe(ld, plan: "ResetPlan", log: Callable[[str], None], *,
         return ResetResult(False, msg)
 
     return ResetResult(True, "ล้าง guest เรียบร้อย — เปิดเกมแล้ว login ใหม่เพื่อรับ guest ใหม่")
+
+
+def run_many(ld, plans: list["ResetPlan"], log: Callable[[str], None], *,
+             should_stop: Callable[[], bool] = lambda: False,
+             on_progress: Callable[[int, int], None] = lambda done, total: None,
+             run_one: Callable | None = None) -> list[tuple[int, ResetResult]]:
+    """Reset several instances one after another.
+
+    Sequential on purpose: instances share one adb server (which the boot wait
+    may restart) and booting many emulators at once overloads the PC. A failure
+    on one instance does not stop the rest. `should_stop` is checked only
+    *between* instances, so a run is never cut off mid-way (e.g. with root on).
+    """
+    results: list[tuple[int, ResetResult]] = []
+    total = len(plans)
+    for n, plan in enumerate(plans, 1):
+        if should_stop():
+            log(f"หยุดแล้ว — ข้าม {total - n + 1} instance ที่เหลือ")
+            break
+        log(f"===== [{n}/{total}] instance {plan.index} =====")
+        prefix = f"[#{plan.index}] "
+        runner = run_one or (run_root_wipe if plan.mode == "root_wipe" else run_reset)
+        try:
+            result = runner(ld, plan, lambda m, p=prefix: log(p + m))
+        except Exception as exc:  # one broken instance must not stop the batch
+            result = ResetResult(False, f"เกิดข้อผิดพลาด: {exc}")
+        log(f"{prefix}{'✔' if result.success else '✘'} {result.message}")
+        results.append((plan.index, result))
+        on_progress(n, total)
+    return results
+
+
+def summarize(results: list[tuple[int, ResetResult]], total: int) -> ResetResult:
+    """One overall result for a batch: success only if every instance succeeded."""
+    failed = [i for i, r in results if not r.success]
+    skipped = total - len(results)
+    msg = f"สรุป: สำเร็จ {len(results) - len(failed)}/{total}"
+    if failed:
+        msg += " · ล้มเหลว: " + ", ".join(f"#{i}" for i in failed)
+    if skipped:
+        msg += f" · ข้าม {skipped}"
+    return ResetResult(not failed and not skipped, msg)

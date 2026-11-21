@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QComboBox, QPushButton,
     QCheckBox, QGroupBox, QGridLayout, QLineEdit, QLabel, QPlainTextEdit,
-    QMessageBox,
+    QMessageBox, QListWidget, QListWidgetItem,
 )
 
 from .. import config
@@ -32,18 +33,29 @@ class MainWindow(QMainWindow):
         central = QWidget()
         root = QVBoxLayout(central)
 
-        # instance row
-        top = QHBoxLayout()
-        top.addWidget(QLabel("Instance:"))
-        self.instance_combo = QComboBox()
-        top.addWidget(self.instance_combo, 1)
+        # instances: checkable list -> reset all checked ones in one click
+        inst_box = QGroupBox("Instance (ติ๊กได้หลายตัว)")
+        inst_col = QVBoxLayout(inst_box)
+        self.instance_list = QListWidget()
+        self.instance_list.setMaximumHeight(140)
+        self.instance_list.itemChanged.connect(self._update_reset_label)
+        inst_col.addWidget(self.instance_list)
+        inst_btns = QHBoxLayout()
+        select_all = QPushButton("เลือกทั้งหมด")
+        select_all.clicked.connect(lambda: self._set_all_checked(True))
+        inst_btns.addWidget(select_all)
+        select_none = QPushButton("ไม่เลือก")
+        select_none.clicked.connect(lambda: self._set_all_checked(False))
+        inst_btns.addWidget(select_none)
+        inst_btns.addStretch(1)
         refresh = QPushButton("Refresh")
         refresh.clicked.connect(self.refresh_instances)
-        top.addWidget(refresh)
+        inst_btns.addWidget(refresh)
         settings_btn = QPushButton("ตั้งค่า")
         settings_btn.clicked.connect(self.open_settings)
-        top.addWidget(settings_btn)
-        root.addLayout(top)
+        inst_btns.addWidget(settings_btn)
+        inst_col.addLayout(inst_btns)
+        root.addWidget(inst_box)
 
         # mode
         mode_box = QGroupBox("โหมด")
@@ -84,6 +96,11 @@ class MainWindow(QMainWindow):
         self.reset_btn = QPushButton("RESET GUEST")
         self.reset_btn.clicked.connect(self.start_reset)
         action_row.addWidget(self.reset_btn, 1)
+        self.stop_btn = QPushButton("หยุด")
+        self.stop_btn.setToolTip("หยุดหลังจาก instance ที่กำลังทำอยู่เสร็จ")
+        self.stop_btn.setEnabled(False)
+        self.stop_btn.clicked.connect(self.stop_reset)
+        action_row.addWidget(self.stop_btn)
         self.status_label = QLabel("พร้อม")
         action_row.addWidget(self.status_label)
         root.addLayout(action_row)
@@ -94,7 +111,7 @@ class MainWindow(QMainWindow):
         root.addWidget(self.log_view, 1)
 
         self.setCentralWidget(central)
-        self.resize(560, 520)
+        self.resize(600, 640)
         self._id_box = id_box
         self._app_box = app_box
         self._on_mode_changed()
@@ -118,8 +135,26 @@ class MainWindow(QMainWindow):
             return None
         return LDConsole(self.cfg.ldconsole_path)
 
+    def _checked_indices(self) -> list[int]:
+        return [self.instance_list.item(i).data(Qt.UserRole)
+                for i in range(self.instance_list.count())
+                if self.instance_list.item(i).checkState() == Qt.Checked]
+
+    def _set_all_checked(self, checked: bool) -> None:
+        state = Qt.Checked if checked else Qt.Unchecked
+        for i in range(self.instance_list.count()):
+            self.instance_list.item(i).setCheckState(state)
+
+    def _update_reset_label(self, *_) -> None:
+        n = len(self._checked_indices())
+        self.reset_btn.setText(f"RESET GUEST ({n} instance)" if n else "RESET GUEST")
+
     def refresh_instances(self) -> None:
-        self.instance_combo.clear()
+        # keep the user's ticks across refreshes; first load restores saved ones
+        keep = set(self._checked_indices()) if self.instance_list.count() \
+            else set(self.cfg.selected_instances)
+        self.instance_list.clear()
+        self._update_reset_label()
         ld = self._ldconsole()
         if ld is None:
             return
@@ -128,9 +163,16 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "Error", f"ดึงรายชื่อ instance ไม่ได้: {exc}")
             return
+        self.instance_list.blockSignals(True)
         for inst in instances:
             running = " (เปิดอยู่)" if inst.running else ""
-            self.instance_combo.addItem(f"{inst.index} - {inst.name}{running}", inst.index)
+            item = QListWidgetItem(f"{inst.index} - {inst.name}{running}")
+            item.setData(Qt.UserRole, inst.index)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if inst.index in keep else Qt.Unchecked)
+            self.instance_list.addItem(item)
+        self.instance_list.blockSignals(False)
+        self._update_reset_label()
 
     def open_settings(self) -> None:
         dlg = SettingsDialog(self.cfg.ldconsole_path or "", self.cfg.boot_timeout,
@@ -151,6 +193,7 @@ class MainWindow(QMainWindow):
         self.cfg.pm_clear = self.pm_clear_check.isChecked()
         self.cfg.package = self.package_edit.text().strip()
         self.cfg.root_wipe = self.mode_combo.currentData() == "root_wipe"
+        self.cfg.selected_instances = self._checked_indices()
         config.save(self.cfg)
 
     def closeEvent(self, event) -> None:
@@ -164,8 +207,9 @@ class MainWindow(QMainWindow):
     def start_reset(self) -> None:
         if self._worker is not None and self._worker.isRunning():
             return
-        if self.instance_combo.currentData() is None:
-            QMessageBox.warning(self, "ไม่มี instance", "เลือก instance ก่อน")
+        indices = self._checked_indices()
+        if not indices:
+            QMessageBox.warning(self, "ไม่มี instance", "ติ๊กเลือก instance อย่างน้อย 1 ตัว")
             return
         ld = self._ldconsole()
         if ld is None:
@@ -194,29 +238,50 @@ class MainWindow(QMainWindow):
             if pm_clear:
                 warn += f"\n\n⚠ จะล้างข้อมูลแอป {package} อย่างถาวร"
 
+        names = ", ".join(f"#{i}" for i in indices)
+        warn = (f"Instance ที่จะทำ ({len(indices)} ตัว): {names}\n"
+                "ทำทีละตัวตามลำดับ\n\n" + warn)
         if QMessageBox.question(
                 self, "ยืนยัน", warn,
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
 
-        plan = ResetPlan(
-            index=int(self.instance_combo.currentData()),
-            fields=self._collect_fields(),
-            pm_clear=pm_clear,
-            package=package,
-            boot_timeout=self.cfg.boot_timeout,
-            mode=mode,
-            wipe_paths=list(self.cfg.wipe_paths),
-        )
+        plans = [
+            ResetPlan(
+                index=index,
+                fields=self._collect_fields(),
+                pm_clear=pm_clear,
+                package=package,
+                boot_timeout=self.cfg.boot_timeout,
+                mode=mode,
+                wipe_paths=list(self.cfg.wipe_paths),
+            )
+            for index in indices
+        ]
         self.log_view.clear()
-        self.reset_btn.setEnabled(False)
-        self.status_label.setText("กำลังทำงาน...")
-        self._worker = ResetWorker(ld, plan)
+        self._set_running(True)
+        self.status_label.setText(f"กำลังทำงาน 0/{len(plans)}")
+        self._worker = ResetWorker(ld, plans)
         self._worker.log.connect(self.append_log)
+        self._worker.progress.connect(self.on_progress)
         self._worker.finished_result.connect(self.on_finished)
         self._worker.start()
 
+    def _set_running(self, running: bool) -> None:
+        self.reset_btn.setEnabled(not running)
+        self.stop_btn.setEnabled(running)
+        self.instance_list.setEnabled(not running)
+
+    def stop_reset(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.request_stop()
+            self.stop_btn.setEnabled(False)
+            self.append_log("⏹ จะหยุดหลังจาก instance ที่กำลังทำอยู่เสร็จ ...")
+
+    def on_progress(self, done: int, total: int) -> None:
+        self.status_label.setText(f"กำลังทำงาน {done}/{total}")
+
     def on_finished(self, success: bool, message: str) -> None:
         self.append_log(message)
-        self.status_label.setText("เสร็จ" if success else "ผิดพลาด")
-        self.reset_btn.setEnabled(True)
+        self.status_label.setText("เสร็จ" if success else "มีบางตัวผิดพลาด")
+        self._set_running(False)
