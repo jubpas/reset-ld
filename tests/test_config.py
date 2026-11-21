@@ -16,7 +16,8 @@ def test_defaults():
 def test_save_then_load_roundtrip(tmp_path):
     p = tmp_path / "config.json"
     cfg = Config(ldconsole_path=r"D:\x\ldconsole.exe", package="com.playpark.tsoc",
-                 boot_timeout=90, fields=["imei", "device"], pm_clear=True)
+                 boot_timeout=90, fields=["imei", "device"], pm_clear=True,
+                 selected_instances=[0, 2, 5])
     config.save(cfg, p)
     loaded = config.load(p)
     assert loaded == cfg
