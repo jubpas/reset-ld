@@ -5,7 +5,6 @@ from PySide6.QtWidgets import (
     QCheckBox, QGroupBox, QGridLayout, QLineEdit, QLabel, QPlainTextEdit,
     QMessageBox,
 )
-from PySide6.QtCore import Qt
 
 from .. import config
 from ..config import Config, ALL_FIELDS
@@ -129,7 +128,17 @@ class MainWindow(QMainWindow):
         self.cfg.package = self.package_edit.text().strip()
         config.save(self.cfg)
 
+    def closeEvent(self, event) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            QMessageBox.warning(self, "กำลังทำงาน",
+                                "กำลัง reset อยู่ กรุณารอให้เสร็จก่อนปิด")
+            event.ignore()
+            return
+        event.accept()
+
     def start_reset(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
         if self.instance_combo.currentData() is None:
             QMessageBox.warning(self, "ไม่มี instance", "เลือก instance ก่อน")
             return
@@ -147,7 +156,9 @@ class MainWindow(QMainWindow):
         warn = "ยืนยันการ reset?"
         if pm_clear:
             warn += f"\n\n⚠ จะล้างข้อมูลแอป {package} อย่างถาวร"
-        if QMessageBox.question(self, "ยืนยัน", warn) != QMessageBox.Yes:
+        if QMessageBox.question(
+                self, "ยืนยัน", warn,
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
 
         plan = ResetPlan(
