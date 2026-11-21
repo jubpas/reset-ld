@@ -1,4 +1,7 @@
 from pathlib import Path
+
+import pytest
+
 from reset_ld import config
 from reset_ld.config import Config
 
@@ -28,3 +31,27 @@ def test_load_corrupt_returns_defaults(tmp_path):
     p = tmp_path / "config.json"
     p.write_text("{ not json", encoding="utf-8")
     assert config.load(p) == Config()
+
+
+def test_load_non_object_json_returns_defaults(tmp_path):
+    p = tmp_path / "config.json"
+    p.write_text("42", encoding="utf-8")
+    assert config.load(p) == Config()
+
+
+def test_find_ldconsole_does_not_raise_on_non_string_registry_value(monkeypatch):
+    winreg = pytest.importorskip("winreg")
+
+    class FakeKey:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(winreg, "OpenKey", lambda root, key: FakeKey())
+    # REG_DWORD-style value: not a string, so Path(install_dir) would raise TypeError
+    monkeypatch.setattr(winreg, "QueryValueEx", lambda handle, name: (123, 4))
+
+    result = config.find_ldconsole()
+    assert result is None or isinstance(result, str)

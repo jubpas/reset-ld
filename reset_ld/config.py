@@ -29,6 +29,8 @@ def load(path: Path | None = None) -> Config:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return Config()
+    if not isinstance(data, dict):
+        return Config()
     cfg = Config()
     for key in ("ldconsole_path", "package", "boot_timeout", "fields", "pm_clear"):
         if key in data:
@@ -59,7 +61,7 @@ def find_ldconsole() -> str | None:
                     exe = Path(install_dir) / "ldconsole.exe"
                     if exe.is_file():
                         return str(exe)
-            except OSError:
+            except (OSError, ValueError, TypeError):
                 continue
     except ImportError:
         pass
