@@ -100,6 +100,23 @@ def _wait_for_shutdown(ld, plan, log, sleep, monotonic) -> None:
         sleep(plan.poll_interval)
 
 
+def _ensure_adb_debug(ld, plan, log) -> ResetResult | None:
+    """Turn on ADB debugging (instance must be stopped). Returns a failure
+    result if it could not be done, else None."""
+    enable = getattr(ld, "enable_adb_debug", None)
+    if enable is None:
+        return None
+    try:
+        if enable(plan.index):
+            log("Enabled ADB debugging for this instance.")
+    except Exception as exc:
+        msg = (f"เปิด ADB debugging ไม่ได้ ({exc}) — เปิดเองใน LDPlayer: "
+               "ตั้งค่า instance → อื่นๆ → ADB debugging → เปิดการเชื่อมต่อในเครื่อง")
+        log(msg)
+        return ResetResult(False, msg)
+    return None
+
+
 def run_reset(ld, plan: "ResetPlan", log: Callable[[str], None], *,
               sleep: Callable[[float], None] = time.sleep,
               monotonic: Callable[[], float] = time.monotonic,
@@ -107,6 +124,8 @@ def run_reset(ld, plan: "ResetPlan", log: Callable[[str], None], *,
     log(f"Stopping instance {plan.index} ...")
     ld.quit(plan.index)
     _wait_for_shutdown(ld, plan, log, sleep, monotonic)
+    if (failed := _ensure_adb_debug(ld, plan, log)) is not None:
+        return failed
 
     modify_args = build_modify_args(plan, rng)
     log(f"Randomizing identity: {' '.join(modify_args)}")
@@ -193,6 +212,9 @@ def run_root_wipe(ld, plan: "ResetPlan", log: Callable[[str], None], *,
     log(f"Stopping instance {plan.index} ...")
     ld.quit(plan.index)
     _wait_for_shutdown(ld, plan, log, sleep, monotonic)
+    # adb must be able to see the instance for every step below
+    if (failed := _ensure_adb_debug(ld, plan, log)) is not None:
+        return failed
 
     # 2. enable root (optionally randomize identity in the same modify call)
     log("Enabling root ...")

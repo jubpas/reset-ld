@@ -14,11 +14,19 @@ class EmulatorFarm:
         self.max_running = 0
         self.root: dict[int, str] = {}
         self.su_ok = su_ok
+        self.adb_debug: set[int] = set()
 
     def list_instances(self):
         return [Instance(i, f"LD-{i}", i in self.running) for i in self.indices]
 
+    def enable_adb_debug(self, i):
+        assert i not in self.running, "config must only be written while stopped"
+        changed = i not in self.adb_debug
+        self.adb_debug.add(i)
+        return changed
+
     def launch(self, i):
+        assert i in self.adb_debug, "launched before ADB debugging was enabled"
         self.running.add(i)
         self.max_running = max(self.max_running, len(self.running))
         return OK
@@ -80,6 +88,21 @@ def test_failed_instance_is_closed_and_unrooted_before_next():
     assert farm.max_running == 1
     assert farm.running == set()
     assert farm.root == {0: "0", 1: "0"}
+
+
+def test_adb_debug_failure_stops_that_instance_with_clear_message():
+    farm = EmulatorFarm([0, 1])
+
+    def broken(i):
+        if i == 0:
+            raise PermissionError("config is read-only")
+        farm.adb_debug.add(i)
+        return True
+
+    farm.enable_adb_debug = broken
+    results = dict(run_many(farm, _plans([0, 1], "root_wipe"), lambda _: None))
+    assert results[0].success is False and "ADB debugging" in results[0].message
+    assert results[1].success is True  # batch carries on
 
 
 def test_default_still_leaves_instance_running():

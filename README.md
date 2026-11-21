@@ -51,6 +51,9 @@
 ## ข้อกำหนดก่อนใช้
 
 - **LDPlayer9** ติดตั้งอยู่ (โปรแกรมหา `ldconsole.exe` ให้อัตโนมัติ หรือตั้งเองใน **ตั้งค่า**)
+- **ADB debugging** — โปรแกรม **เปิดให้เองอัตโนมัติ** ทุก instance ก่อน reset
+  (ถ้าปิดอยู่ adb จะมองไม่เห็น instance → reset ไม่ผ่าน) ·
+  ถ้าเปิดเองไม่ได้: LDPlayer → ตั้งค่า instance → อื่นๆ → ADB debugging → เปิดการเชื่อมต่อในเครื่อง
 - **โหมด 2 เท่านั้น:** เปิด root ให้ instance นั้นได้
   (LDPlayer → ตั้งค่า instance → เปิด "root") — โปรแกรมจะ toggle on/off ให้เอง
 - ตั้งค่าถูกเก็บที่ `%APPDATA%\reset-ld\config.json`
