@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QThread, Signal
 
-from ..reset import run_reset, ResetPlan
+from ..reset import run_reset, run_root_wipe, ResetPlan
 
 
 class ResetWorker(QThread):
@@ -16,7 +16,8 @@ class ResetWorker(QThread):
 
     def run(self) -> None:
         try:
-            result = run_reset(self._ld, self._plan, self.log.emit)
+            runner = run_root_wipe if self._plan.mode == "root_wipe" else run_reset
+            result = runner(self._ld, self._plan, self.log.emit)
             self.finished_result.emit(result.success, result.message)
         except Exception as exc:  # surface unexpected errors to the UI
-            self.finished_result.emit(False, f"Unexpected error: {exc}")
+            self.finished_result.emit(False, f"เกิดข้อผิดพลาด: {exc}")

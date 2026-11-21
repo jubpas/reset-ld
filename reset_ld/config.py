@@ -8,6 +8,15 @@ from pathlib import Path
 
 ALL_FIELDS: list[str] = ["imei", "imsi", "simserial", "androidid", "mac", "device", "pnumber"]
 
+# Files deleted in "root wipe" mode; `{pkg}` is replaced with the package name.
+# Default set targets the QuickGame SDK layout (com.playpark.tsoc / TSOC).
+DEFAULT_WIPE_PATHS: list[str] = [
+    "/data/data/{pkg}/shared_prefs/qk_sdk.xml",
+    "/data/data/{pkg}/shared_prefs/qg_Users.xml",
+    "/data/data/{pkg}/shared_prefs/gs_common_prefs.xml",
+    "/sdcard/Android/data/{pkg}/files/Setting.txt",
+]
+
 
 @dataclass
 class Config:
@@ -16,6 +25,8 @@ class Config:
     boot_timeout: int = 60
     fields: list[str] = field(default_factory=lambda: list(ALL_FIELDS))
     pm_clear: bool = False
+    root_wipe: bool = False
+    wipe_paths: list[str] = field(default_factory=lambda: list(DEFAULT_WIPE_PATHS))
 
 
 def config_path() -> Path:
@@ -32,7 +43,8 @@ def load(path: Path | None = None) -> Config:
     if not isinstance(data, dict):
         return Config()
     cfg = Config()
-    for key in ("ldconsole_path", "package", "boot_timeout", "fields", "pm_clear"):
+    for key in ("ldconsole_path", "package", "boot_timeout", "fields",
+                "pm_clear", "root_wipe", "wipe_paths"):
         if key in data:
             setattr(cfg, key, data[key])
     return cfg

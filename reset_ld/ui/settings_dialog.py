@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import (
     QDialog, QFormLayout, QLineEdit, QSpinBox, QPushButton, QHBoxLayout,
-    QVBoxLayout, QDialogButtonBox, QFileDialog, QWidget,
+    QVBoxLayout, QDialogButtonBox, QFileDialog, QWidget, QPlainTextEdit,
 )
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, ldconsole_path: str, boot_timeout: int, parent=None):
+    def __init__(self, ldconsole_path: str, boot_timeout: int,
+                 wipe_paths: list[str] | None = None, parent=None):
         super().__init__(parent)
         self.setWindowTitle("ตั้งค่า")
         form = QFormLayout()
@@ -28,6 +29,12 @@ class SettingsDialog(QDialog):
         self._timeout_spin.setSuffix(" วินาที")
         form.addRow("รอ boot นานสุด:", self._timeout_spin)
 
+        self._wipe_edit = QPlainTextEdit("\n".join(wipe_paths or []))
+        self._wipe_edit.setPlaceholderText(
+            "หนึ่ง path ต่อบรรทัด — ใช้ {pkg} แทนชื่อ package")
+        self._wipe_edit.setMinimumHeight(110)
+        form.addRow("ไฟล์ที่ลบ (โหมดล้าง guest):", self._wipe_edit)
+
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -42,5 +49,7 @@ class SettingsDialog(QDialog):
         if path:
             self._path_edit.setText(path)
 
-    def get_values(self) -> tuple[str, int]:
-        return self._path_edit.text().strip(), self._timeout_spin.value()
+    def get_values(self) -> tuple[str, int, list[str]]:
+        wipe_paths = [ln.strip() for ln in self._wipe_edit.toPlainText().splitlines()
+                      if ln.strip()]
+        return self._path_edit.text().strip(), self._timeout_spin.value(), wipe_paths

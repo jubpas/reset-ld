@@ -2,13 +2,24 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 from . import identity
 
 # Identity fields that ldconsole can randomize itself via `auto`.
 _AUTO_FIELDS = ["imei", "imsi", "simserial", "androidid", "mac"]
+
+# App-private / external files that cache a game's guest identity. Deleting
+# these with root (game closed) makes the app regenerate a fresh device id and
+# register a new guest on next login. `{pkg}` is replaced with the package name.
+# Defaults target the QuickGame SDK layout used by com.playpark.tsoc (TSOC).
+DEFAULT_WIPE_PATHS: list[str] = [
+    "/data/data/{pkg}/shared_prefs/qk_sdk.xml",
+    "/data/data/{pkg}/shared_prefs/qg_Users.xml",
+    "/data/data/{pkg}/shared_prefs/gs_common_prefs.xml",
+    "/sdcard/Android/data/{pkg}/files/Setting.txt",
+]
 
 
 @dataclass
@@ -20,6 +31,10 @@ class ResetPlan:
     boot_timeout: int = 60
     poll_interval: float = 2.0
     shutdown_timeout: int = 30
+    # "identity" = randomize device identity (no root);
+    # "root_wipe" = toggle root, delete the guest-id cache files, toggle root off.
+    mode: str = "identity"
+    wipe_paths: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -28,8 +43,8 @@ class ResetResult:
     message: str
 
 
-def build_modify_args(plan: "ResetPlan", rng=None) -> list[str]:
-    args: list[str] = ["--index", str(plan.index)]
+def _identity_args(plan: "ResetPlan", rng=None) -> list[str]:
+    args: list[str] = []
     for key in _AUTO_FIELDS:
         if key in plan.fields:
             args += [f"--{key}", "auto"]
@@ -39,6 +54,10 @@ def build_modify_args(plan: "ResetPlan", rng=None) -> list[str]:
     if "pnumber" in plan.fields:
         args += ["--pnumber", identity.random_phone_number(rng)]
     return args
+
+
+def build_modify_args(plan: "ResetPlan", rng=None) -> list[str]:
+    return ["--index", str(plan.index)] + _identity_args(plan, rng)
 
 
 def _wait_for_boot(ld, plan, log, sleep, monotonic) -> bool:
@@ -112,3 +131,100 @@ def run_reset(ld, plan: "ResetPlan", log: Callable[[str], None], *,
             return ResetResult(True, "Reset done; pm clear may have failed (see log)")
 
     return ResetResult(True, "Reset complete.")
+
+
+def _su(ld, index: int, command: str):
+    """Run a shell command as root through ldconsole's adb bridge."""
+    return ld.adb(index, f"shell su -c '{command}'")
+
+
+def run_root_wipe(ld, plan: "ResetPlan", log: Callable[[str], None], *,
+                  sleep: Callable[[float], None] = time.sleep,
+                  monotonic: Callable[[], float] = time.monotonic,
+                  rng=None) -> ResetResult:
+    """Reset the guest by deleting the game's cached identity files.
+
+    Flow: stop -> enable root (+ optional identity) -> launch -> verify root ->
+    force-stop app + delete cache files -> stop -> disable root -> launch.
+    The game must be launched with root OFF (many games refuse to run rooted),
+    so this always leaves the instance with root disabled.
+    """
+    pkg = plan.package.strip()
+    if not pkg:
+        msg = "root wipe needs a package name"
+        log(msg)
+        return ResetResult(False, msg)
+    templates = plan.wipe_paths or DEFAULT_WIPE_PATHS
+    paths = [t.format(pkg=pkg) for t in templates]
+    if not paths:
+        msg = "no files configured to wipe"
+        log(msg)
+        return ResetResult(False, msg)
+
+    # 1. stop
+    log(f"Stopping instance {plan.index} ...")
+    ld.quit(plan.index)
+    _wait_for_shutdown(ld, plan, log, sleep, monotonic)
+
+    # 2. enable root (optionally randomize identity in the same modify call)
+    log("Enabling root ...")
+    modify_args = ["--index", str(plan.index), "--root", "1"] + _identity_args(plan, rng)
+    rooted_mod = ld.modify(modify_args)
+    if not rooted_mod.ok:
+        msg = f"enable root failed: {rooted_mod.stderr or rooted_mod.stdout}"
+        log(msg)
+        return ResetResult(False, msg)
+
+    # 3. launch + wait for boot (root phase)
+    log(f"Launching instance {plan.index} (root on) ...")
+    launched = ld.launch(plan.index)
+    if not launched.ok:
+        msg = f"launch failed: {launched.stderr or launched.stdout}"
+        log(msg)
+        return ResetResult(False, msg)
+    if not _wait_for_boot(ld, plan, log, sleep, monotonic):
+        msg = "boot timeout (root phase)"
+        log(msg)
+        return ResetResult(False, msg)
+
+    # 4. verify root is actually available
+    checked = ld.adb(plan.index, "shell su -c id")
+    if not (checked.ok and "uid=0" in checked.stdout):
+        msg = ("root not available (su failed) — enable root for this instance "
+               "in LDPlayer, then try again")
+        log(msg)
+        return ResetResult(False, msg)
+
+    # 5. force-stop the app, then delete the cached guest-identity files
+    log(f"Force-stopping {pkg} ...")
+    _su(ld, plan.index, f"am force-stop {pkg}")
+    for path in paths:
+        log(f"Deleting {path}")
+        _su(ld, plan.index, f"rm -f {path}")
+
+    # 6. stop so the root toggle can take effect cleanly
+    log("Stopping instance to disable root ...")
+    ld.quit(plan.index)
+    _wait_for_shutdown(ld, plan, log, sleep, monotonic)
+
+    # 7. disable root (game-safe)
+    log("Disabling root ...")
+    unroot = ld.modify(["--index", str(plan.index), "--root", "0"])
+    if not unroot.ok:
+        msg = f"disable root failed: {unroot.stderr or unroot.stdout}"
+        log(msg)
+        return ResetResult(False, msg)
+
+    # 8. launch + wait for boot (final, root off)
+    log(f"Launching instance {plan.index} (root off) ...")
+    relaunched = ld.launch(plan.index)
+    if not relaunched.ok:
+        msg = f"relaunch failed: {relaunched.stderr or relaunched.stdout}"
+        log(msg)
+        return ResetResult(False, msg)
+    if not _wait_for_boot(ld, plan, log, sleep, monotonic):
+        msg = "boot timeout (final phase)"
+        log(msg)
+        return ResetResult(False, msg)
+
+    return ResetResult(True, "ล้าง guest เรียบร้อย — เปิดเกมแล้ว login ใหม่เพื่อรับ guest ใหม่")

@@ -1,57 +1,100 @@
-# reset-ld
+# reset-ld — รีเซ็ต Guest บน LDPlayer9
 
-PySide6 desktop tool to reset the guest user on **LDPlayer9** by randomizing a
-single instance's device identity (no root), with optional `pm clear` of a
-target app. All emulator control goes through `ldconsole.exe`.
+โปรแกรมหน้าต่าง (PySide6) สำหรับ **รีเซ็ต guest ของเกมบน LDPlayer9** ทีละ instance
+สั่งงานผ่าน `ldconsole.exe` ทั้งหมด
 
-## Run from source
+เป้าหมาย: ทำให้เกมออก **guest account ใหม่** (ไม่ชนกับ instance อื่น / ไม่ติดบัญชีเดิม)
+
+---
+
+## มี 2 โหมด — เลือกให้ตรงกับเกม
+
+### โหมด 1 · เปลี่ยน identity (ไม่ต้อง root)
+สุ่ม **ตัวตนของเครื่อง** ใหม่: IMEI, IMSI, SIM serial, MAC, รุ่น/ยี่ห้อ, เบอร์โทร
+(เลือกเปิด-ปิดแต่ละอย่างได้) มี option `pm clear` ล้างข้อมูลแอปด้วย
+
+- ✅ เหมาะกับเกมที่ดู **ลายนิ้วมือเครื่อง** (device fingerprint)
+- ⚠️ **ไม่ได้ผลกับบางเกม** (เช่น TSOC) เพราะเกมพวกนั้นผูก guest กับ id ที่ซ่อนในข้อมูลแอป ไม่ใช่ IMEI
+
+### โหมด 2 · ล้าง guest — ลบ cache (ต้อง root) ⭐ สำหรับ TSOC
+เปิด root ชั่วคราว → **ลบไฟล์ที่เก็บ id ของ guest** → ปิด root → รีสตาร์ท
+เกมจะสร้าง device id + guest ใหม่ตอน login ครั้งถัดไป
+
+- ✅ เหมาะกับ **TSOC (`com.playpark.tsoc`)** และเกมที่ใช้ QuickGame SDK
+- ✅ **ไม่ต้อง `pm clear`** → ไม่ต้องโหลด data เกมใหม่
+- 🔒 โปรแกรมเปิด/ปิด root ให้เอง และ **ปิด root เสมอ** ก่อนเปิดเกม (เพราะเกมแบน root)
+
+> **เลือกไม่ถูก?** ถ้าเล่น TSOC ใช้ **โหมด 2**
+
+---
+
+## วิธีใช้
+
+1. เปิดโปรแกรม (`reset-ld.exe` หรือ `python -m reset_ld`)
+2. เลือก **instance** จาก dropdown (กด **Refresh** ถ้าไม่เห็น)
+3. เลือก **โหมด**
+   - โหมด 1: ติ๊กฟิลด์ที่อยากสุ่ม
+   - โหมด 2: ใส่ **package** ของเกม (ค่าเริ่มต้น `com.playpark.tsoc`)
+4. กด **RESET GUEST** → ยืนยัน → ดูความคืบหน้าใน log
+5. **เปิดเกม → login แบบ guest ใหม่** ได้เลย
+
+> ขั้น 1–4 โปรแกรมทำให้หมด เหลือแค่ขั้น 5 ที่ต้องกด login เองในเกม
+> (guest ใหม่ถูกสร้างตอน login จริง โปรแกรมกดแทนในเกมไม่ได้)
+
+---
+
+## ข้อกำหนดก่อนใช้
+
+- **LDPlayer9** ติดตั้งอยู่ (โปรแกรมหา `ldconsole.exe` ให้อัตโนมัติ หรือตั้งเองใน **ตั้งค่า**)
+- **โหมด 2 เท่านั้น:** เปิด root ให้ instance นั้นได้
+  (LDPlayer → ตั้งค่า instance → เปิด "root") — โปรแกรมจะ toggle on/off ให้เอง
+- ตั้งค่าถูกเก็บที่ `%APPDATA%\reset-ld\config.json`
+
+---
+
+## ตั้งค่า (ปุ่ม "ตั้งค่า")
+
+| หัวข้อ | ความหมาย |
+|--------|----------|
+| `ldconsole.exe` | path ของ LDPlayer (auto-detect ได้) |
+| รอ boot นานสุด | เวลารอเครื่องบูตเสร็จ (วินาที) |
+| ไฟล์ที่ลบ (โหมดล้าง guest) | รายการไฟล์ที่โหมด 2 จะลบ — 1 path ต่อบรรทัด ใช้ `{pkg}` แทนชื่อ package |
+
+ไฟล์เริ่มต้นที่ลบ (ชุด TSOC / QuickGame SDK):
 
 ```
+/data/data/{pkg}/shared_prefs/qk_sdk.xml          ← device id ของ SDK
+/data/data/{pkg}/shared_prefs/qg_Users.xml        ← บัญชีที่จำไว้
+/data/data/{pkg}/shared_prefs/gs_common_prefs.xml ← session / auto-login
+/sdcard/Android/data/{pkg}/files/Setting.txt      ← credential auto-login
+```
+
+---
+
+## ทำไม TSOC ต้องใช้โหมด root (เบื้องหลัง)
+
+ทดสอบจริงแล้ว: TSOC ผูก guest กับ **`qk_sdk_device_id`** ที่ QuickGame SDK
+สุ่มครั้งเดียวแล้ว cache ไว้ใน `shared_prefs` (ไม่ใช่ IMEI/รุ่น) พอ clone instance มา
+ค่านี้เลยเหมือนกัน → ทุก instance login เป็น **บัญชีเดียวกัน** → ชนกัน
+
+- เปลี่ยน IMEI/รุ่น (โหมด 1) → **ไม่ช่วย** เพราะเกมไม่ได้ดูค่าพวกนั้น
+- `android_id` (SSAID) ของ Android 8+ อยู่ใน data partition **แก้ไม่ได้ถ้าไม่ root**
+- ลบไฟล์ cache (โหมด 2) → แอป gen `qk_sdk_device_id` ใหม่ → **guest ใหม่** ✅
+
+> พิสูจน์: 2 instance ที่เป็น clone มี account เดียวกัน `20164270@quick`
+> หลังลบ cache ตัวหนึ่ง → ได้ account ใหม่ `20192224@quick` ไม่ชนแล้ว
+
+---
+
+## สำหรับนักพัฒนา
+
+```bash
 pip install -r requirements-dev.txt
-python -m reset_ld
+python -m reset_ld        # รันจาก source
+python -m pytest          # รัน test (33 ตัว)
+./build.ps1               # build เป็น dist/reset-ld.exe (ดับเบิลคลิกรันได้)
 ```
 
-## Test
-
-```
-python -m pytest
-```
-
-## Build the .exe
-
-```
-./build.ps1
-```
-
-Output: `dist/reset-ld.exe` (double-click to run; no Python needed).
-
-## Notes
-
-- `ldconsole.exe` is NOT bundled; the app auto-detects it or you set the path in
-  **ตั้งค่า** (Settings). Config is saved to `%APPDATA%\reset-ld\config.json`.
-- Identity flow: stop → `ldconsole modify` (random) → launch → wait for boot →
-  optional `pm clear`.
-
-## Important: `android_id` and guest resets (no-root limitation)
-
-Verified on LDPlayer9 (Android 9): `ldconsole modify --androidid auto` randomizes
-the value stored in the instance config, but it does **not** change the live
-`Settings.Secure.ANDROID_ID` (SSAID) that apps actually read — that value stays
-the same even after a full stop/modify/start cycle.
-
-Why: on Android 8+ the SSAID is stored **per app** in the data partition
-(`/data/system/users/0/settings_ssaid.xml`), so it is not driven by the
-emulator's config and cannot be rewritten without root.
-
-What this means for a guest reset:
-
-- **Device-fingerprint fields change from `modify` alone** — IMEI, IMSI, SIM
-  serial, MAC, model/manufacturer, phone number. Games that identify a guest by
-  device fingerprint get a fresh identity.
-- **Games that key the guest on `android_id` need `pm clear`.** Enable the
-  **pm clear** toggle and set the game's package: clearing app data makes Android
-  regenerate that app's SSAID and wipes any cached guest token. Without it, such a
-  game may keep recognizing the same guest even after a device-identity reset.
-
-**Recommendation:** for android_id-based guest systems, turn on **pm clear** with
-the target package. (Reminder: `pm clear` permanently erases that app's data.)
+โครงสร้าง: `identity.py` (สุ่มค่า) · `ldconsole.py` (คุม ldconsole) ·
+`reset.py` (flow ทั้งสองโหมด) · `config.py` (ตั้งค่า) · `ui/` (หน้าต่าง PySide6)
+ทุกส่วนแยก logic ออกจาก Qt เพื่อเทสต์ได้
