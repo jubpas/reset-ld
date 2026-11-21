@@ -45,6 +45,17 @@ class MainWindow(QMainWindow):
         top.addWidget(settings_btn)
         root.addLayout(top)
 
+        # mode
+        mode_box = QGroupBox("โหมด")
+        mode_row = QHBoxLayout(mode_box)
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem("เปลี่ยน identity (ไม่ root)", "identity")
+        self.mode_combo.addItem("ล้าง guest — ลบ cache (root)", "root_wipe")
+        self.mode_combo.setCurrentIndex(1 if self.cfg.root_wipe else 0)
+        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+        mode_row.addWidget(self.mode_combo, 1)
+        root.addWidget(mode_box)
+
         # identity fields
         id_box = QGroupBox("Random identity")
         grid = QGridLayout(id_box)
@@ -83,8 +94,19 @@ class MainWindow(QMainWindow):
         root.addWidget(self.log_view, 1)
 
         self.setCentralWidget(central)
-        self.resize(560, 480)
+        self.resize(560, 520)
+        self._id_box = id_box
+        self._app_box = app_box
+        self._on_mode_changed()
         self.refresh_instances()
+
+    def _on_mode_changed(self, *_) -> None:
+        """Root-wipe uses only the package; identity/pm-clear are identity-mode."""
+        root_wipe = self.mode_combo.currentData() == "root_wipe"
+        self._id_box.setEnabled(not root_wipe)
+        self.pm_clear_check.setEnabled(not root_wipe)
+        if root_wipe and not self.package_edit.text().strip():
+            self.package_edit.setText("com.playpark.tsoc")
 
     def append_log(self, line: str) -> None:
         self.log_view.appendPlainText(line)
@@ -111,11 +133,13 @@ class MainWindow(QMainWindow):
             self.instance_combo.addItem(f"{inst.index} - {inst.name}{running}", inst.index)
 
     def open_settings(self) -> None:
-        dlg = SettingsDialog(self.cfg.ldconsole_path or "", self.cfg.boot_timeout, self)
+        dlg = SettingsDialog(self.cfg.ldconsole_path or "", self.cfg.boot_timeout,
+                             self.cfg.wipe_paths, self)
         if dlg.exec():
-            path, timeout = dlg.get_values()
+            path, timeout, wipe_paths = dlg.get_values()
             self.cfg.ldconsole_path = path or None
             self.cfg.boot_timeout = timeout
+            self.cfg.wipe_paths = wipe_paths or list(config.DEFAULT_WIPE_PATHS)
             self._save_cfg()
             self.refresh_instances()
 
@@ -126,6 +150,7 @@ class MainWindow(QMainWindow):
         self.cfg.fields = self._collect_fields()
         self.cfg.pm_clear = self.pm_clear_check.isChecked()
         self.cfg.package = self.package_edit.text().strip()
+        self.cfg.root_wipe = self.mode_combo.currentData() == "root_wipe"
         config.save(self.cfg)
 
     def closeEvent(self, event) -> None:
@@ -147,15 +172,28 @@ class MainWindow(QMainWindow):
             return
         self._save_cfg()
 
+        mode = self.mode_combo.currentData()
         pm_clear = self.pm_clear_check.isChecked()
         package = self.package_edit.text().strip()
-        if pm_clear and not package:
-            QMessageBox.warning(self, "ไม่มี package", "เปิด pm clear แต่ยังไม่ได้ใส่ package")
-            return
 
-        warn = "ยืนยันการ reset?"
-        if pm_clear:
-            warn += f"\n\n⚠ จะล้างข้อมูลแอป {package} อย่างถาวร"
+        if mode == "root_wipe":
+            if not package:
+                QMessageBox.warning(self, "ไม่มี package",
+                                    "โหมดล้าง guest ต้องใส่ package ของเกม")
+                return
+            warn = ("ยืนยันล้าง guest (root)?\n\n"
+                    f"จะเปิด root ชั่วคราว → ลบ cache guest ของ {package} → "
+                    "ปิด root → รีสตาร์ท instance\n\n"
+                    "เสร็จแล้วเปิดเกม + login ใหม่ เพื่อรับ guest ใหม่")
+        else:
+            if pm_clear and not package:
+                QMessageBox.warning(self, "ไม่มี package",
+                                    "เปิด pm clear แต่ยังไม่ได้ใส่ package")
+                return
+            warn = "ยืนยันการ reset?"
+            if pm_clear:
+                warn += f"\n\n⚠ จะล้างข้อมูลแอป {package} อย่างถาวร"
+
         if QMessageBox.question(
                 self, "ยืนยัน", warn,
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
@@ -167,6 +205,8 @@ class MainWindow(QMainWindow):
             pm_clear=pm_clear,
             package=package,
             boot_timeout=self.cfg.boot_timeout,
+            mode=mode,
+            wipe_paths=list(self.cfg.wipe_paths),
         )
         self.log_view.clear()
         self.reset_btn.setEnabled(False)
