@@ -1,6 +1,8 @@
 """Thin wrapper over the LDPlayer9 `ldconsole.exe` CLI."""
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -59,6 +61,9 @@ DEFAULT_TIMEOUT = 60.0
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
+# Instance-config key for Settings > Other > "ADB debugging" (1 = local connection).
+ADB_DEBUG_KEY = "basicSettings.adbDebug"
+
 
 def _kill_tree(pid: int) -> None:
     """Kill a process and its children (ldconsole spawns adb.exe)."""
@@ -115,6 +120,33 @@ class LDConsole:
 
     def adb(self, index: int, command: str) -> CommandResult:
         return self._run("adb", "--index", str(index), "--command", command)
+
+    def instance_config_path(self, index: int) -> Path:
+        return Path(self.exe_path).parent / "vms" / "config" / f"leidian{index}.config"
+
+    def enable_adb_debug(self, index: int) -> bool:
+        """Turn on the instance's "ADB debugging" (local connection).
+
+        Without it adb cannot see the instance at all ("device not found"), so
+        every getprop/adb step fails. ldconsole has no switch for this, so it is
+        written to the instance config (`basicSettings.adbDebug`: 1). The
+        instance must be stopped; LDPlayer reads it on the next launch.
+        Returns True if the file was changed.
+        """
+        path = self.instance_config_path(index)
+        data: dict = {}
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            if not isinstance(data, dict):
+                raise ValueError(f"unexpected config format: {path}")
+        if data.get(ADB_DEBUG_KEY) == 1:
+            return False
+        data[ADB_DEBUG_KEY] = 1
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(data, indent=4, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)  # atomic: never leave LDPlayer a half-written config
+        return True
 
     def restart_adb(self) -> None:
         """Restart LDPlayer's adb server.
