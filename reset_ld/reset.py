@@ -19,6 +19,7 @@ class ResetPlan:
     package: str
     boot_timeout: int = 60
     poll_interval: float = 2.0
+    shutdown_timeout: int = 30
 
 
 @dataclass
@@ -50,12 +51,32 @@ def _wait_for_boot(ld, plan, log, sleep, monotonic) -> bool:
     return False
 
 
+def _wait_for_shutdown(ld, plan, log, sleep, monotonic) -> None:
+    """Best-effort wait until the instance has stopped; never raises."""
+    log("Waiting for instance to stop ...")
+    deadline = monotonic() + plan.shutdown_timeout
+    while True:
+        try:
+            instances = ld.list_instances()
+        except Exception as exc:  # best-effort
+            log(f"Warning: could not check instance state ({exc}); continuing.")
+            return
+        if not any(i.index == plan.index and i.running for i in instances):
+            log("Instance stopped.")
+            return
+        if monotonic() >= deadline:
+            log("Warning: instance did not stop in time; continuing anyway.")
+            return
+        sleep(plan.poll_interval)
+
+
 def run_reset(ld, plan: "ResetPlan", log: Callable[[str], None], *,
               sleep: Callable[[float], None] = time.sleep,
               monotonic: Callable[[], float] = time.monotonic,
               rng=None) -> ResetResult:
     log(f"Stopping instance {plan.index} ...")
     ld.quit(plan.index)
+    _wait_for_shutdown(ld, plan, log, sleep, monotonic)
 
     modify_args = build_modify_args(plan, rng)
     log(f"Randomizing identity: {' '.join(modify_args)}")

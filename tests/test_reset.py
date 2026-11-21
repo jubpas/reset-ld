@@ -1,13 +1,22 @@
 import random
-from reset_ld.ldconsole import CommandResult
+from reset_ld.ldconsole import CommandResult, Instance
 from reset_ld.reset import ResetPlan, build_modify_args, run_reset
 
 
 class FakeLD:
-    def __init__(self, boot_after=1):
+    def __init__(self, boot_after=1, running_seq=None):
         self.calls = []
         self._getprop_hits = 0
         self._boot_after = boot_after
+        # running_seq: list of bools, one per list_instances() call; last repeats.
+        self._running_seq = list(running_seq) if running_seq is not None else [False]
+        self._list_hits = 0
+
+    def list_instances(self):
+        i = min(self._list_hits, len(self._running_seq) - 1)
+        self._list_hits += 1
+        self.calls.append(("list_instances",))
+        return [Instance(0, "x", self._running_seq[i])]
 
     def quit(self, index):
         self.calls.append(("quit", index)); return CommandResult(0, "", "")
@@ -55,7 +64,7 @@ def test_run_reset_happy_path_sequence():
     logs = []
     result = run_reset(ld, _plan(), logs.append, sleep=lambda s: None)
     assert result.success is True
-    kinds = [c[0] for c in ld.calls]
+    kinds = [c[0] for c in ld.calls if c[0] != "list_instances"]
     assert kinds[0] == "quit"
     assert kinds[1] == "modify"
     assert kinds[2] == "launch"
@@ -136,3 +145,36 @@ def test_run_reset_multi_poll_success():
     kinds = [c[0] for c in ld.calls]
     assert kinds.count("getprop") == 2
     assert kinds.index("adb") > max(i for i, k in enumerate(kinds) if k == "getprop")
+
+
+def test_run_reset_waits_for_shutdown_before_modify():
+    ld = FakeLD(running_seq=[True, True, False])
+    sleeps = []
+    result = run_reset(ld, _plan(), lambda m: None, sleep=lambda s: sleeps.append(s))
+    assert result.success is True
+    kinds = [c[0] for c in ld.calls]
+    assert kinds.count("list_instances") == 3
+    assert len(sleeps) >= 1
+    assert kinds.index("modify") > max(i for i, k in enumerate(kinds) if k == "list_instances")
+
+
+def test_run_reset_shutdown_timeout_is_nonfatal():
+    ld = FakeLD(running_seq=[True])  # never stops
+    clock = iter(range(0, 1000, 10))
+    logs = []
+    result = run_reset(ld, _plan(shutdown_timeout=30, boot_timeout=10**6), logs.append,
+                       sleep=lambda s: None, monotonic=lambda: next(clock))
+    assert result.success is True
+    assert "modify" in [c[0] for c in ld.calls]
+    assert any("did not stop" in m for m in logs)
+
+
+def test_run_reset_list_instances_error_is_nonfatal():
+    class RaisingLD(FakeLD):
+        def list_instances(self):
+            raise RuntimeError("boom")
+
+    ld = RaisingLD()
+    result = run_reset(ld, _plan(), lambda m: None, sleep=lambda s: None)
+    assert result.success is True
+    assert "modify" in [c[0] for c in ld.calls]

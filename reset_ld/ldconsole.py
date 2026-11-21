@@ -53,6 +53,7 @@ def _default_runner(argv: list[str]) -> CommandResult:
         argv,
         capture_output=True,
         text=True,
+        errors="replace",
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     return CommandResult(proc.returncode, proc.stdout, proc.stderr)
