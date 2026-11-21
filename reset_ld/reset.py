@@ -35,6 +35,9 @@ class ResetPlan:
     # "root_wipe" = toggle root, delete the guest-id cache files, toggle root off.
     mode: str = "identity"
     wipe_paths: list[str] = field(default_factory=list)
+    # Leave the instance stopped when done instead of relaunching it, so a
+    # multi-instance batch only ever has one emulator running (saves RAM).
+    close_when_done: bool = False
 
 
 @dataclass
@@ -113,6 +116,11 @@ def run_reset(ld, plan: "ResetPlan", log: Callable[[str], None], *,
         log(msg)
         return ResetResult(False, msg)
 
+    if plan.close_when_done and not plan.pm_clear:
+        # identity is applied by modify alone; no need to boot just to close again
+        log("Leaving instance stopped (save RAM).")
+        return ResetResult(True, "Reset complete (instance ปิดไว้)")
+
     log(f"Launching instance {plan.index} ...")
     launched = ld.launch(plan.index)
     if not launched.ok:
@@ -127,18 +135,30 @@ def run_reset(ld, plan: "ResetPlan", log: Callable[[str], None], *,
         return ResetResult(False, msg)
     log("Boot completed.")
 
+    result = ResetResult(True, "Reset complete.")
     if plan.pm_clear:
         if not plan.package.strip():
             msg = "pm clear enabled but no package name given"
             log(msg)
-            return ResetResult(False, msg)
-        log(f"Clearing app data: {plan.package}")
-        cleared = ld.adb(plan.index, f"shell pm clear {plan.package}")
-        if not cleared.ok or "Success" not in cleared.stdout:
-            log(f"pm clear warning: {cleared.stderr or cleared.stdout}")
-            return ResetResult(True, "Reset done; pm clear may have failed (see log)")
+            result = ResetResult(False, msg)
+        else:
+            log(f"Clearing app data: {plan.package}")
+            cleared = ld.adb(plan.index, f"shell pm clear {plan.package}")
+            if not cleared.ok or "Success" not in cleared.stdout:
+                log(f"pm clear warning: {cleared.stderr or cleared.stdout}")
+                result = ResetResult(True, "Reset done; pm clear may have failed (see log)")
 
-    return ResetResult(True, "Reset complete.")
+    if plan.close_when_done:
+        _close(ld, plan, log, sleep, monotonic)
+    return result
+
+
+def _close(ld, plan, log, sleep, monotonic) -> None:
+    """Stop the instance and wait until it is down, so its RAM is freed
+    before the next instance in a batch boots."""
+    log(f"Closing instance {plan.index} (save RAM) ...")
+    ld.quit(plan.index)
+    _wait_for_shutdown(ld, plan, log, sleep, monotonic)
 
 
 def _su(ld, index: int, command: str):
@@ -223,6 +243,13 @@ def run_root_wipe(ld, plan: "ResetPlan", log: Callable[[str], None], *,
         log(msg)
         return ResetResult(False, msg)
 
+    if plan.close_when_done:
+        # root-off is applied by modify while stopped; skip the final boot so
+        # the next instance in a batch gets the RAM.
+        log("Leaving instance stopped (root off, save RAM).")
+        return ResetResult(True, "ล้าง guest เรียบร้อย (instance ปิดไว้) — "
+                                 "เปิด instance + เกม แล้ว login ใหม่เพื่อรับ guest ใหม่")
+
     # 8. launch + wait for boot (final, root off)
     log(f"Launching instance {plan.index} (root off) ...")
     relaunched = ld.launch(plan.index)
@@ -262,10 +289,24 @@ def run_many(ld, plans: list["ResetPlan"], log: Callable[[str], None], *,
             result = runner(ld, plan, lambda m, p=prefix: log(p + m))
         except Exception as exc:  # one broken instance must not stop the batch
             result = ResetResult(False, f"เกิดข้อผิดพลาด: {exc}")
+        if not result.success and plan.close_when_done and ld is not None:
+            _cleanup_failed(ld, plan, lambda m, p=prefix: log(p + m))
         log(f"{prefix}{'✔' if result.success else '✘'} {result.message}")
         results.append((plan.index, result))
         on_progress(n, total)
     return results
+
+
+def _cleanup_failed(ld, plan, log, *, sleep=time.sleep, monotonic=time.monotonic) -> None:
+    """After a failed reset: close the instance (free RAM for the next one) and,
+    in root mode, make sure root is not left on. Best-effort, never raises."""
+    try:
+        _close(ld, plan, log, sleep, monotonic)
+        if plan.mode == "root_wipe":
+            log("Making sure root is off ...")
+            ld.modify(["--index", str(plan.index), "--root", "0"])
+    except Exception as exc:
+        log(f"Warning: cleanup failed ({exc})")
 
 
 def summarize(results: list[tuple[int, ResetResult]], total: int) -> ResetResult:

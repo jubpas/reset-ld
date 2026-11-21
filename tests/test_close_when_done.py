@@ -1,0 +1,90 @@
+"""close_when_done: a batch must never have more than one emulator running."""
+from reset_ld.ldconsole import CommandResult, Instance
+from reset_ld.reset import ResetPlan, run_many
+
+OK = CommandResult(0, "", "")
+
+
+class EmulatorFarm:
+    """Fake ldconsole that tracks which instances are running."""
+
+    def __init__(self, indices, su_ok=True):
+        self.indices = indices
+        self.running: set[int] = set()
+        self.max_running = 0
+        self.root: dict[int, str] = {}
+        self.su_ok = su_ok
+
+    def list_instances(self):
+        return [Instance(i, f"LD-{i}", i in self.running) for i in self.indices]
+
+    def launch(self, i):
+        self.running.add(i)
+        self.max_running = max(self.max_running, len(self.running))
+        return OK
+
+    def quit(self, i):
+        self.running.discard(i)
+        return OK
+
+    def modify(self, args):
+        if "--root" in args:
+            self.root[int(args[1])] = args[args.index("--root") + 1]
+        return OK
+
+    def getprop(self, i, key):
+        return CommandResult(0, "1" if i in self.running else "", "")
+
+    def adb(self, i, cmd):
+        if "su -c id" in cmd:
+            return CommandResult(0, "uid=0(root)" if self.su_ok else "denied", "")
+        return CommandResult(0, "Success", "")
+
+
+def _plans(indices, mode, **kw):
+    return [ResetPlan(index=i, fields=["imei"], pm_clear=False, package="com.playpark.tsoc",
+                      poll_interval=0, mode=mode, close_when_done=True, **kw)
+            for i in indices]
+
+
+def test_root_wipe_batch_runs_one_emulator_at_a_time():
+    farm = EmulatorFarm([0, 1, 2, 3])
+    results = run_many(farm, _plans([0, 1, 2, 3], "root_wipe"), lambda _: None)
+    assert all(r.success for _, r in results)
+    assert farm.max_running == 1
+    assert farm.running == set()                      # all left stopped
+    assert farm.root == {0: "0", 1: "0", 2: "0", 3: "0"}  # root off on every one
+
+
+def test_identity_batch_without_pm_clear_never_boots():
+    farm = EmulatorFarm([0, 1])
+    results = run_many(farm, _plans([0, 1], "identity"), lambda _: None)
+    assert all(r.success for _, r in results)
+    assert farm.max_running == 0
+
+
+def test_identity_batch_with_pm_clear_closes_after_each():
+    farm = EmulatorFarm([0, 1, 2])
+    plans = [ResetPlan(index=i, fields=[], pm_clear=True, package="com.x",
+                       poll_interval=0, close_when_done=True) for i in (0, 1, 2)]
+    results = run_many(farm, plans, lambda _: None)
+    assert all(r.success for _, r in results)
+    assert farm.max_running == 1
+    assert farm.running == set()
+
+
+def test_failed_instance_is_closed_and_unrooted_before_next():
+    farm = EmulatorFarm([0, 1], su_ok=False)  # root check fails mid-way, root is ON
+    results = run_many(farm, _plans([0, 1], "root_wipe"), lambda _: None)
+    assert not any(r.success for _, r in results)
+    assert farm.max_running == 1
+    assert farm.running == set()
+    assert farm.root == {0: "0", 1: "0"}
+
+
+def test_default_still_leaves_instance_running():
+    farm = EmulatorFarm([0])
+    plan = ResetPlan(index=0, fields=[], pm_clear=False, package="com.playpark.tsoc",
+                     poll_interval=0, mode="root_wipe")
+    run_many(farm, [plan], lambda _: None)
+    assert farm.running == {0}
