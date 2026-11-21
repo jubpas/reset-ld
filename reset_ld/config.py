@@ -28,6 +28,7 @@ class Config:
     root_wipe: bool = False
     wipe_paths: list[str] = field(default_factory=lambda: list(DEFAULT_WIPE_PATHS))
     selected_instances: list[int] = field(default_factory=list)
+    close_when_done: bool = True
 
 
 def config_path() -> Path:
@@ -45,7 +46,8 @@ def load(path: Path | None = None) -> Config:
         return Config()
     cfg = Config()
     for key in ("ldconsole_path", "package", "boot_timeout", "fields",
-                "pm_clear", "root_wipe", "wipe_paths", "selected_instances"):
+                "pm_clear", "root_wipe", "wipe_paths", "selected_instances",
+                "close_when_done"):
         if key in data:
             setattr(cfg, key, data[key])
     return cfg

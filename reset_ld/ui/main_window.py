@@ -91,6 +91,14 @@ class MainWindow(QMainWindow):
         app_row.addWidget(self.package_edit, 1)
         root.addWidget(app_box)
 
+        # one emulator at a time: close each instance before the next boots
+        self.close_check = QCheckBox("ปิด instance หลังทำเสร็จ (ประหยัด RAM — เปิดทีละตัว)")
+        self.close_check.setToolTip(
+            "ทำเสร็จตัวไหนปิดตัวนั้นก่อนเริ่มตัวถัดไป\n"
+            "ไม่ติ๊ก = เปิด instance ค้างไว้ทุกตัวหลัง reset")
+        self.close_check.setChecked(self.cfg.close_when_done)
+        root.addWidget(self.close_check)
+
         # reset button + status
         action_row = QHBoxLayout()
         self.reset_btn = QPushButton("RESET GUEST")
@@ -194,6 +202,7 @@ class MainWindow(QMainWindow):
         self.cfg.package = self.package_edit.text().strip()
         self.cfg.root_wipe = self.mode_combo.currentData() == "root_wipe"
         self.cfg.selected_instances = self._checked_indices()
+        self.cfg.close_when_done = self.close_check.isChecked()
         config.save(self.cfg)
 
     def closeEvent(self, event) -> None:
@@ -255,6 +264,7 @@ class MainWindow(QMainWindow):
                 boot_timeout=self.cfg.boot_timeout,
                 mode=mode,
                 wipe_paths=list(self.cfg.wipe_paths),
+                close_when_done=self.close_check.isChecked(),
             )
             for index in indices
         ]
@@ -271,6 +281,7 @@ class MainWindow(QMainWindow):
         self.reset_btn.setEnabled(not running)
         self.stop_btn.setEnabled(running)
         self.instance_list.setEnabled(not running)
+        self.close_check.setEnabled(not running)
 
     def stop_reset(self) -> None:
         if self._worker is not None and self._worker.isRunning():
