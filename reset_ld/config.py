@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
@@ -21,6 +22,8 @@ DEFAULT_WIPE_PATHS: list[str] = [
 @dataclass
 class Config:
     ldconsole_path: str | None = None
+    mumutool_path: str | None = None
+    mumu_adb_path: str | None = None
     package: str = ""
     boot_timeout: int = 60
     fields: list[str] = field(default_factory=lambda: list(ALL_FIELDS))
@@ -32,6 +35,8 @@ class Config:
 
 
 def config_path() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "reset-ld" / "config.json"
     base = os.environ.get("APPDATA") or str(Path.home())
     return Path(base) / "reset-ld" / "config.json"
 
@@ -45,7 +50,7 @@ def load(path: Path | None = None) -> Config:
     if not isinstance(data, dict):
         return Config()
     cfg = Config()
-    for key in ("ldconsole_path", "package", "boot_timeout", "fields",
+    for key in ("ldconsole_path", "mumutool_path", "mumu_adb_path", "package", "boot_timeout", "fields",
                 "pm_clear", "root_wipe", "wipe_paths", "selected_instances",
                 "close_when_done"):
         if key in data:

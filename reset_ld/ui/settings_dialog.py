@@ -8,8 +8,10 @@ from PySide6.QtWidgets import (
 
 class SettingsDialog(QDialog):
     def __init__(self, ldconsole_path: str, boot_timeout: int,
-                 wipe_paths: list[str] | None = None, parent=None):
+                 wipe_paths: list[str] | None = None, parent=None, *,
+                 mumu: bool = False, adb_path: str = ""):
         super().__init__(parent)
+        self._mumu = mumu
         self.setWindowTitle("ตั้งค่า")
         form = QFormLayout()
 
@@ -21,7 +23,11 @@ class SettingsDialog(QDialog):
         path_row.addWidget(browse)
         path_widget = QWidget()
         path_widget.setLayout(path_row)
-        form.addRow("ldconsole.exe:", path_widget)
+        form.addRow("mumutool:" if mumu else "ldconsole.exe:", path_widget)
+        self._adb_edit = QLineEdit(adb_path)
+        if mumu:
+            self._adb_edit.setPlaceholderText("Auto-detect bundled MuMu ADB")
+            form.addRow("MuMu ADB (optional):", self._adb_edit)
 
         self._timeout_spin = QSpinBox()
         self._timeout_spin.setRange(10, 600)
@@ -44,10 +50,14 @@ class SettingsDialog(QDialog):
         layout.addWidget(buttons)
 
     def _browse(self):
-        path, _ = QFileDialog.getOpenFileName(self, "เลือก ldconsole.exe", "",
-                                             "ldconsole.exe (ldconsole.exe);;All (*.*)")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "เลือก mumutool" if self._mumu else "เลือก ldconsole.exe", "",
+            "All (*)" if self._mumu else "ldconsole.exe (ldconsole.exe);;All (*.*)")
         if path:
             self._path_edit.setText(path)
+
+    def get_adb_path(self) -> str:
+        return self._adb_edit.text().strip()
 
     def get_values(self) -> tuple[str, int, list[str]]:
         wipe_paths = [ln.strip() for ln in self._wipe_edit.toPlainText().splitlines()

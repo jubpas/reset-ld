@@ -96,6 +96,54 @@
 
 ## สำหรับนักพัฒนา
 
+### macOS: launch from source
+
+Install Python 3.10 or newer and Apple's Command Line Tools (`xcode-select --install`
+if `make` is missing), then run from the project directory:
+
+```bash
+make run
+```
+
+This creates `.venv`, installs the pinned runtime dependencies, and opens the
+PySide6 GUI. Later runs reuse that environment. No environment activation or
+`sudo pip` is needed. To select a particular Python, use
+`make run PYTHON=python3.12` when creating the environment. Run tests with `make test`.
+
+On macOS the app selects **MuMuPlayer** automatically; Windows keeps using
+LDPlayer9. Start MuMuPlayer and sign in before refreshing the instance list.
+The app finds `mumutool` and bundled ADB inside `/Applications/MuMuPlayer Pro.app`
+or `/Applications/MuMuPlayer.app` (also checks `~/Applications`). In Settings,
+you can override the `mumutool` path and MuMu ADB path independently.
+
+MuMu identity mode supports IMEI, Android ID, MAC, and brand/model, using the
+documented `mumutool config` keys `phonePropIMEI`, `simulationProps`
+(`android_id=<16 hex>`), `macAddress`, `phonePropBrand`, and `phonePropMiit`
+plus `phonePropModel`. MuMuPlayer has no setting for IMSI, SIM serial, or phone
+number, so those checkboxes are disabled on macOS. Setting Android ID replaces the
+instance's `simulationProps` value. Guest-cache wipe
+uses MuMu's root configuration and ADB.
+
+**ลบ 4 ไฟล์ บน MuMu:** adb shell ของ MuMu ไม่ใช่ root (ต่างจาก LDPlayer) จึงลบไฟล์ใน
+`/data/data` ตรงๆ ไม่ได้ โปรแกรมจะเช็กก่อน — ถ้ามี root อยู่แล้ว (`su` ใช้ได้) ลบเลย
+ถ้าไม่มี จะปิด instance → เปิด root ชั่วคราว → ลบไฟล์ → ปิด root → เปิด instance ให้เอง
+ทุกโหมดตรวจซ้ำว่าไฟล์หายจริง (`[ -e path ]`) ไม่เชื่อแค่ exit code ของ `rm -f`
+ถ้า MuMu ถามสิทธิ์ Superuser ให้กด **อนุญาต**. Failed wipes attempt to stop the instance
+and disable root regardless of the close-after-reset option; cleanup errors
+appear in the result. macOS settings live in
+`~/Library/Application Support/reset-ld/config.json`.
+
+MuMu commands/configuration follow the [official developer guide](https://www.mumuplayer.com/help/mac/developer-support-function.html).
+The instance parser is tested against the `results` and `state` response format
+provided from MuMuPlayer Pro 1.10.4 on macOS. End-to-end reset execution still
+needs verification on macOS. If Refresh reports
+unsupported output, run the following read-only command and provide its output
+so the installed version's schema can be supported:
+
+```bash
+"/Applications/MuMuPlayer Pro.app/Contents/MacOS/mumutool" info all
+```
+
 ```bash
 pip install -r requirements-dev.txt
 python -m reset_ld        # รันจาก source

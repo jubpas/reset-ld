@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 from typing import Callable
 
 from . import identity
@@ -89,12 +90,16 @@ def _wait_for_shutdown(ld, plan, log, sleep, monotonic) -> None:
         try:
             instances = ld.list_instances()
         except Exception as exc:  # best-effort
+            if getattr(ld, "strict_shutdown", False):
+                raise RuntimeError(f"Cannot verify MuMu shutdown: {exc}") from exc
             log(f"Warning: could not check instance state ({exc}); continuing.")
             return
         if not any(i.index == plan.index and i.running for i in instances):
             log("Instance stopped.")
             return
         if monotonic() >= deadline:
+            if getattr(ld, "strict_shutdown", False):
+                raise RuntimeError("MuMu shutdown timed out; refusing to change a running instance")
             log("Warning: instance did not stop in time; continuing anyway.")
             return
         sleep(plan.poll_interval)
@@ -110,8 +115,7 @@ def _ensure_adb_debug(ld, plan, log) -> ResetResult | None:
         if enable(plan.index):
             log("Enabled ADB debugging for this instance.")
     except Exception as exc:
-        msg = (f"เปิด ADB debugging ไม่ได้ ({exc}) — เปิดเองใน LDPlayer: "
-               "ตั้งค่า instance → อื่นๆ → ADB debugging → เปิดการเชื่อมต่อในเครื่อง")
+        msg = f"เปิด ADB debugging ไม่ได้ ({exc}) — check your emulator's developer settings"
         log(msg)
         return ResetResult(False, msg)
     return None
@@ -122,7 +126,9 @@ def run_reset(ld, plan: "ResetPlan", log: Callable[[str], None], *,
               monotonic: Callable[[], float] = time.monotonic,
               rng=None) -> ResetResult:
     log(f"Stopping instance {plan.index} ...")
-    ld.quit(plan.index)
+    stopped = ld.quit(plan.index)
+    if not stopped.ok:
+        return ResetResult(False, f"close failed: {stopped.stderr or stopped.stdout}")
     _wait_for_shutdown(ld, plan, log, sleep, monotonic)
     if (failed := _ensure_adb_debug(ld, plan, log)) is not None:
         return failed
@@ -176,13 +182,61 @@ def _close(ld, plan, log, sleep, monotonic) -> None:
     """Stop the instance and wait until it is down, so its RAM is freed
     before the next instance in a batch boots."""
     log(f"Closing instance {plan.index} (save RAM) ...")
-    ld.quit(plan.index)
+    stopped = ld.quit(plan.index)
+    if not stopped.ok:
+        raise RuntimeError(f"close failed: {stopped.stderr or stopped.stdout}")
     _wait_for_shutdown(ld, plan, log, sleep, monotonic)
 
 
 def _su(ld, index: int, command: str):
     """Run a shell command as root through ldconsole's adb bridge."""
     return ld.adb(index, f"shell su -c '{command}'")
+
+
+_ROOT_UID = re.compile(r"\buid=0\(")
+
+
+def _root_runner(ld, index: int):
+    """Return a function that runs a shell command as root, or None.
+
+    LDPlayer's adb shell is already root. MuMu's is not, so it needs `su`,
+    which exists only while the instance's root setting is on. Raises
+    RuntimeError if adb itself does not answer, so a flaky probe never
+    triggers a root toggle.
+    """
+    shell = ld.adb(index, "shell id")
+    if not (shell.ok and "uid=" in shell.stdout):
+        raise RuntimeError(f"adb shell ไม่ตอบ: {shell.stderr or shell.stdout or f'exit {shell.returncode}'}")
+    if _ROOT_UID.search(shell.stdout):
+        return lambda command: ld.adb(index, f"shell {command}")
+    su = ld.adb(index, "shell su -c id")
+    if su.ok and _ROOT_UID.search(su.stdout):
+        return lambda command: _su(ld, index, command)
+    return None
+
+
+def _delete_and_verify(run, pkg: str, paths: list[str], log) -> "ResetResult | None":
+    """Force-stop `pkg`, delete `paths`, and confirm each one is gone.
+
+    `rm -f` can exit 0 without deleting anything (e.g. no permission), so the
+    result is checked with `test -e` instead of trusting rm. Returns a failed
+    ResetResult, or None when every file is gone.
+    """
+    log(f"Force-stopping {pkg} ...")
+    stopped = run(f"am force-stop {pkg}")
+    if not stopped.ok:
+        return ResetResult(False, f"force-stop failed: {stopped.stderr or stopped.stdout}")
+    for path in paths:
+        log(f"Deleting {path}")
+        deleted = run(f"rm -f {path}")
+        if not deleted.ok:
+            return ResetResult(False, f"delete failed ({path}): {deleted.stderr or deleted.stdout}")
+        # Positive marker: ABSENT is printed only if this whole test runs in
+        # the device shell (a lost quote becomes a syntax error, not a pass).
+        check = run(f"if [ -e {path} ]; then echo PRESENT; else echo ABSENT; fi")
+        if not (check.ok and check.stdout.split() == ["ABSENT"]):
+            return ResetResult(False, f"ลบไม่สำเร็จ — ไฟล์ยังอยู่: {path}")
+    return None
 
 
 def run_root_wipe(ld, plan: "ResetPlan", log: Callable[[str], None], *,
@@ -210,7 +264,9 @@ def run_root_wipe(ld, plan: "ResetPlan", log: Callable[[str], None], *,
 
     # 1. stop
     log(f"Stopping instance {plan.index} ...")
-    ld.quit(plan.index)
+    stopped = ld.quit(plan.index)
+    if not stopped.ok:
+        return ResetResult(False, f"close failed: {stopped.stderr or stopped.stdout}")
     _wait_for_shutdown(ld, plan, log, sleep, monotonic)
     # adb must be able to see the instance for every step below
     if (failed := _ensure_adb_debug(ld, plan, log)) is not None:
@@ -238,23 +294,41 @@ def run_root_wipe(ld, plan: "ResetPlan", log: Callable[[str], None], *,
         return ResetResult(False, msg)
 
     # 4. verify root is actually available
+    log("Checking root access — if the emulator asks for Superuser access, choose Allow.")
     checked = ld.adb(plan.index, "shell su -c id")
     if not (checked.ok and "uid=0" in checked.stdout):
-        msg = ("root not available (su failed) — enable root for this instance "
-               "in LDPlayer, then try again")
+        detail = checked.stderr.strip() or checked.stdout.strip() or "no output"
+        msg = f"root check failed (exit {checked.returncode}): {detail}"
+        if not checked.stdout.strip() and not checked.stderr.strip():
+            # Probe before cleanup closes this instance and changes its root setting.
+            shell = ld.adb(plan.index, "shell id")
+            if not shell.ok:
+                reason = shell.stderr.strip() or shell.stdout.strip() or f"exit {shell.returncode}"
+                msg += f"; ADB shell id failed: {reason}"
+            else:
+                location = ld.adb(plan.index, "shell command -v su")
+                msg += f"; ADB shell: {shell.stdout.strip() or 'no output'}"
+                if location.ok and location.stdout.strip():
+                    msg += f"; su found at {location.stdout.strip()}"
+                else:
+                    msg += f"; su lookup returned exit {location.returncode}"
+                    reason = location.stderr.strip() or location.stdout.strip()
+                    if reason:
+                        msg += f": {reason}"
         log(msg)
         return ResetResult(False, msg)
 
     # 5. force-stop the app, then delete the cached guest-identity files
-    log(f"Force-stopping {pkg} ...")
-    _su(ld, plan.index, f"am force-stop {pkg}")
-    for path in paths:
-        log(f"Deleting {path}")
-        _su(ld, plan.index, f"rm -f {path}")
+    failed = _delete_and_verify(lambda c: _su(ld, plan.index, c), pkg, paths, log)
+    if failed is not None:
+        log(failed.message)
+        return failed
 
     # 6. stop so the root toggle can take effect cleanly
     log("Stopping instance to disable root ...")
-    ld.quit(plan.index)
+    stopped = ld.quit(plan.index)
+    if not stopped.ok:
+        return ResetResult(False, f"close failed: {stopped.stderr or stopped.stdout}")
     _wait_for_shutdown(ld, plan, log, sleep, monotonic)
 
     # 7. disable root (game-safe)
@@ -287,6 +361,53 @@ def run_root_wipe(ld, plan: "ResetPlan", log: Callable[[str], None], *,
     return ResetResult(True, "ล้าง guest เรียบร้อย — เปิดเกมแล้ว login ใหม่เพื่อรับ guest ใหม่")
 
 
+TSOC_PKG = "com.playpark.tsoc"
+TSOC_FILES = tuple(path.format(pkg=TSOC_PKG) for path in DEFAULT_WIPE_PATHS)
+FILE_MODES = {"setting_file", "four_files"}
+SETTING_FILE = "/sdcard/Android/data/com.playpark.tsoc/files/Setting.txt"
+
+
+def delete_setting_file(ld, plan, log):
+    if not any(i.index == plan.index and i.running for i in ld.list_instances()):
+        return ResetResult(False, "เปิด instance ก่อนลบ Setting.txt")
+    log(f"Deleting {SETTING_FILE}")
+    result = ld.adb(plan.index, f"shell rm {SETTING_FILE}")
+    if not result.ok:
+        return ResetResult(False, result.stderr or result.stdout or f"rm exit {result.returncode}")
+    return ResetResult(True, "ลบ Setting.txt แล้ว")
+
+
+def delete_four_files(ld, plan, log, *, sleep=time.sleep, monotonic=time.monotonic):
+    """Delete the 4 TSOC guest files from a running instance, as root.
+
+    With a root shell (LDPlayer, or su already allowed) the files are deleted
+    in place. Otherwise (MuMu with root off) root is enabled temporarily via
+    the guest-wipe flow, which always turns root back off.
+    """
+    if not any(i.index == plan.index and i.running for i in ld.list_instances()):
+        return ResetResult(False, "เปิด instance ก่อนลบไฟล์")
+    try:
+        run = _root_runner(ld, plan.index)
+    except RuntimeError as exc:
+        return ResetResult(False, str(exc))
+    if run is None:
+        log("adb shell ไม่มีสิทธิ์ root — เปิด root ชั่วคราวเพื่อลบไฟล์ แล้วปิด root ให้")
+        root_plan = replace(plan, mode="root_wipe", package=TSOC_PKG, fields=[], pm_clear=False,
+                            wipe_paths=list(DEFAULT_WIPE_PATHS), close_when_done=False)
+        try:
+            result = run_root_wipe(ld, root_plan, log, sleep=sleep, monotonic=monotonic)
+        except Exception as exc:  # run_many skips cleanup for file modes: root must go off here
+            result = ResetResult(False, f"เกิดข้อผิดพลาด: {exc}")
+        if not result.success:
+            cleanup_error = _cleanup_failed(ld, root_plan, log, sleep=sleep, monotonic=monotonic)
+            if cleanup_error:
+                return ResetResult(False, result.message + "; ROOT CLEANUP FAILED: " + cleanup_error)
+            return result
+        return ResetResult(True, "ลบครบ 4 ไฟล์แล้ว (ตรวจแล้วว่าไม่มีไฟล์เหลือ, ปิด root แล้ว)")
+    failed = _delete_and_verify(run, TSOC_PKG, list(TSOC_FILES), log)
+    return failed or ResetResult(True, "ลบครบ 4 ไฟล์แล้ว (ตรวจแล้วว่าไม่มีไฟล์เหลือ)")
+
+
 def run_many(ld, plans: list["ResetPlan"], log: Callable[[str], None], *,
              should_stop: Callable[[], bool] = lambda: False,
              on_progress: Callable[[int, int], None] = lambda done, total: None,
@@ -306,29 +427,42 @@ def run_many(ld, plans: list["ResetPlan"], log: Callable[[str], None], *,
             break
         log(f"===== [{n}/{total}] instance {plan.index} =====")
         prefix = f"[#{plan.index}] "
-        runner = run_one or (run_root_wipe if plan.mode == "root_wipe" else run_reset)
+        runner = run_one or {"four_files": delete_four_files, "setting_file": delete_setting_file, "root_wipe": run_root_wipe, "identity": run_reset}[plan.mode]
         try:
             result = runner(ld, plan, lambda m, p=prefix: log(p + m))
         except Exception as exc:  # one broken instance must not stop the batch
             result = ResetResult(False, f"เกิดข้อผิดพลาด: {exc}")
-        if not result.success and plan.close_when_done and ld is not None:
-            _cleanup_failed(ld, plan, lambda m, p=prefix: log(p + m))
+        if not result.success and ld is not None and plan.mode not in FILE_MODES and (plan.close_when_done or plan.mode == "root_wipe"):
+            cleanup_error = _cleanup_failed(ld, plan, lambda m, p=prefix: log(p + m))
+            if cleanup_error:
+                result = ResetResult(False, result.message + "; ROOT CLEANUP FAILED: " + cleanup_error)
         log(f"{prefix}{'✔' if result.success else '✘'} {result.message}")
         results.append((plan.index, result))
         on_progress(n, total)
     return results
 
 
-def _cleanup_failed(ld, plan, log, *, sleep=time.sleep, monotonic=time.monotonic) -> None:
+def _cleanup_failed(ld, plan, log, *, sleep=time.sleep, monotonic=time.monotonic) -> str | None:
     """After a failed reset: close the instance (free RAM for the next one) and,
     in root mode, make sure root is not left on. Best-effort, never raises."""
+    errors = []
     try:
         _close(ld, plan, log, sleep, monotonic)
-        if plan.mode == "root_wipe":
-            log("Making sure root is off ...")
-            ld.modify(["--index", str(plan.index), "--root", "0"])
     except Exception as exc:
-        log(f"Warning: cleanup failed ({exc})")
+        errors.append(str(exc))
+    if plan.mode == "root_wipe":
+        try:
+            log("Making sure root is off ...")
+            result = ld.modify(["--index", str(plan.index), "--root", "0"])
+            if not result.ok:
+                errors.append(result.stderr or result.stdout or "disable root failed")
+        except Exception as exc:
+            errors.append(str(exc))
+    if errors:
+        message = "; ".join(errors)
+        log(f"Warning: cleanup failed ({message})")
+        return message
+    return None
 
 
 def summarize(results: list[tuple[int, ResetResult]], total: int) -> ResetResult:
