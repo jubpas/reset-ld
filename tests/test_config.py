@@ -56,3 +56,13 @@ def test_find_ldconsole_does_not_raise_on_non_string_registry_value(monkeypatch)
 
     result = config.find_ldconsole()
     assert result is None or isinstance(result, str)
+
+
+def test_mumu_paths_roundtrip_and_macos_config_location(tmp_path, monkeypatch):
+    monkeypatch.setattr(config.sys, 'platform', 'darwin')
+    monkeypatch.setenv('APPDATA', '/windows/settings')
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    assert config.config_path() == tmp_path / 'Library/Application Support/reset-ld/config.json'
+    cfg = Config(mumutool_path='/Applications/MuMuPlayer Pro.app/Contents/MacOS/mumutool', mumu_adb_path='/tools/adb')
+    config.save(cfg)
+    assert config.load() == cfg

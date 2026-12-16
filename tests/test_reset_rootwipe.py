@@ -36,6 +36,8 @@ class FakeLD:
             if self._su_ok:
                 return CommandResult(0, "uid=0(root) gid=0(root)", "")
             return CommandResult(0, "", "su: not found")
+        if "[ -e " in command:
+            return CommandResult(0, "ABSENT", "")
         return CommandResult(0, "", "")
 
 
@@ -101,6 +103,7 @@ def test_root_wipe_fails_when_su_unavailable():
                            sleep=_no_sleep, monotonic=_clock())
     assert result.success is False
     assert "root" in result.message.lower()
+    assert "su: not found" in result.message
     # must NOT delete anything or disable root if su failed
     assert not any(c[0] == "adb" and "rm -f" in c[2] for c in ld.calls)
     assert not any(c == ("modify", ["--index", "3", "--root", "0"]) for c in ld.calls)
@@ -137,3 +140,47 @@ def test_root_wipe_boot_timeout_fails():
                            sleep=_no_sleep, monotonic=_clock())
     assert result.success is False
     assert "boot" in result.message.lower()
+
+
+def test_failed_cache_delete_is_not_reported_as_success():
+    ld = FakeLD()
+    original = ld.adb
+    def adb(index, command):
+        if 'rm -f' in command:
+            return CommandResult(1, '', 'permission denied')
+        return original(index, command)
+    ld.adb = adb
+    result = run_root_wipe(ld, _plan(), lambda _: None, sleep=_no_sleep, monotonic=_clock())
+    assert not result.success
+    assert 'permission denied' in result.message
+
+
+def test_root_wipe_stops_before_modification_if_close_fails():
+    ld = FakeLD()
+    ld.quit = lambda index: CommandResult(1, '', 'close refused')
+    result = run_root_wipe(ld, _plan(), lambda _: None, sleep=_no_sleep, monotonic=_clock())
+    assert not result.success
+    assert 'close refused' in result.message
+    assert not any(c[0] == 'modify' for c in ld.calls)
+
+
+def test_mumu_refuses_root_changes_when_shutdown_cannot_be_confirmed():
+    import pytest
+    ld = FakeLD()
+    ld.strict_shutdown = True
+    ld.list_instances = lambda: [Instance(3, 'test', True)]
+    with pytest.raises(RuntimeError, match='shutdown timed out'):
+        run_root_wipe(ld, _plan(shutdown_timeout=1), lambda _: None,
+                      sleep=_no_sleep, monotonic=_clock())
+    assert not any(c[0] == 'modify' for c in ld.calls)
+
+
+def test_silent_su_failure_reports_shell_and_su_before_cleanup():
+    ld = FakeLD()
+    replies = {'shell su -c id': CommandResult(1, '', ''),
+               'shell id': CommandResult(0, 'uid=2000(shell)', ''),
+               'shell command -v su': CommandResult(0, '/system/bin/su', '')}
+    ld.adb = lambda index, cmd: replies[cmd]
+    result = run_root_wipe(ld, _plan(), lambda _: None, sleep=_no_sleep, monotonic=_clock())
+    assert not result.success
+    assert 'uid=2000(shell)' in result.message and '/system/bin/su' in result.message

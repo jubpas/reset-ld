@@ -46,6 +46,8 @@ class EmulatorFarm:
     def adb(self, i, cmd):
         if "su -c id" in cmd:
             return CommandResult(0, "uid=0(root)" if self.su_ok else "denied", "")
+        if "[ -e " in cmd:
+            return CommandResult(0, "ABSENT", "")
         return CommandResult(0, "Success", "")
 
 
@@ -111,3 +113,27 @@ def test_default_still_leaves_instance_running():
                      poll_interval=0, mode="root_wipe")
     run_many(farm, [plan], lambda _: None)
     assert farm.running == {0}
+
+
+def test_failed_root_wipe_unroots_even_when_close_is_disabled():
+    farm = EmulatorFarm([0], su_ok=False)
+    plan = ResetPlan(index=0, fields=[], pm_clear=False, package='com.x',
+                     poll_interval=0, mode='root_wipe', close_when_done=False)
+    result = dict(run_many(farm, [plan], lambda _: None))[0]
+    assert not result.success
+    assert farm.root[0] == '0'
+    assert not farm.running
+
+
+def test_root_cleanup_failure_is_reported_in_result():
+    farm = EmulatorFarm([0], su_ok=False)
+    original = farm.modify
+    def modify(args):
+        if '--root' in args and args[-1] == '0':
+            return CommandResult(1, '', 'cannot disable root')
+        return original(args)
+    farm.modify = modify
+    plan = ResetPlan(index=0, fields=[], pm_clear=False, package='com.x',
+                     poll_interval=0, mode='root_wipe', close_when_done=False)
+    result = dict(run_many(farm, [plan], lambda _: None))[0]
+    assert 'ROOT CLEANUP FAILED' in result.message

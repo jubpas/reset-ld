@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Callable
 
 
@@ -155,7 +155,8 @@ class LDConsole:
         connection to the emulator, so every `adb shell` hangs even though the
         device is listed. Restarting the server clears it.
         """
-        adb = str(Path(self.exe_path).with_name("adb.exe"))
+        path_type = PureWindowsPath if "\\" in self.exe_path else Path
+        adb = str(path_type(self.exe_path).with_name("adb.exe"))
         for cmd in ("kill-server", "start-server"):
             if self._runner is None:
                 _default_runner([adb, cmd], QUERY_TIMEOUT)

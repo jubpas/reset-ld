@@ -13,3 +13,7 @@ dist/
 
 # SDD workspace (scratch)
 .superpowers/
+
+# Local tool state / machine-specific data
+.omc/
+*.local.json

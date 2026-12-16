@@ -69,3 +69,50 @@ def test_summarize():
     s = summarize([(0, ok), (3, bad)], 3)
     assert s.success is False
     assert "1/3" in s.message and "#3" in s.message and "ข้าม 1" in s.message
+
+
+def test_file_only_removes_only_tsoc_setting_even_with_reset_options():
+    from reset_ld.ldconsole import CommandResult, Instance
+    from reset_ld.reset import SETTING_FILE
+
+    class Backend:
+        def list_instances(self):
+            return [Instance(2, 'TSM-2', True)]
+
+        def adb(self, index, command):
+            assert (index, command) == (2, f'shell rm {SETTING_FILE}')
+            return CommandResult(0, '', '')
+
+    plan = ResetPlan(index=2, fields=['imei'], pm_clear=True, package='com.x',
+                     mode='setting_file', close_when_done=True)
+    assert dict(run_many(Backend(), [plan], lambda _: None))[2].success
+
+
+def test_four_files_only_targets_tsoc_and_stops_on_permission_failure():
+    from reset_ld.ldconsole import CommandResult, Instance
+    from reset_ld.reset import TSOC_FILES
+
+    class Backend:  # LDPlayer-style: adb shell is already root
+        def list_instances(self):
+            return [Instance(2, 'TSM-2', True)]
+
+        def adb(self, index, command):
+            assert index == 2
+            if command == 'shell id':
+                return CommandResult(0, 'uid=0(root)', '')
+            if command.startswith('shell if [ -e '):
+                return CommandResult(0, 'ABSENT', '')
+            calls.append(command)
+            if len(calls) == fail_at:
+                return CommandResult(1, '', 'Permission denied')
+            return CommandResult(0, '', '')
+
+    plan = ResetPlan(index=2, fields=[], pm_clear=True, package='ignored',
+                     mode='four_files', close_when_done=True)
+    expected = ['shell am force-stop com.playpark.tsoc'] + [f'shell rm -f {p}' for p in TSOC_FILES]
+    assert len(TSOC_FILES) == 4
+    for fail_at in (None, 3):
+        calls = []
+        result = dict(run_many(Backend(), [plan], lambda _: None))[2]
+        assert result.success == (fail_at is None)
+        assert calls == expected[:fail_at]
